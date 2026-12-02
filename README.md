@@ -2,7 +2,7 @@
 
 [![ML - treino e portão de qualidade](https://github.com/AdrianoOmateus/ml-portfolio/actions/workflows/ml.yml/badge.svg)](https://github.com/AdrianoOmateus/ml-portfolio/actions/workflows/ml.yml)
 
-Quatro projetos ligados entre si, construídos do jeito que um QA constrói: cada um tem portão de qualidade e roda no CI a cada push (**66 testes**).
+Quatro projetos ligados entre si, construídos do jeito que um QA constrói: cada um tem portão de qualidade e roda no CI a cada push (**78 testes**).
 
 > Sou Analista de QA em transição para Machine Learning. Este portfólio junta as duas coisas: **construir** modelos e **provar que eles são confiáveis** antes de liberar.
 
@@ -10,7 +10,7 @@ Quatro projetos ligados entre si, construídos do jeito que um QA constrói: cad
 |---|---|---|
 | 1 | [Modelo de churn](#projeto-1--modelo-ponta-a-ponta) | pandas, scikit-learn, comparação de modelos, métricas de negócio |
 | 2 | [Qualidade e testes de ML](#projeto-2--qualidade-e-testes-de-ml-o-diferencial) | contrato de dados, justiça, robustez, drift (PSI) |
-| 3 | [Assistente de atendimento com RAG](#projeto-3--assistente-de-atendimento-com-rag) | busca em documentos, guardrails, avaliação de alucinação e prompt injection |
+| 3 | [Assistente de atendimento com RAG](#projeto-3--assistente-de-atendimento-com-rag) | busca por palavras × por significado, guardrails, avaliação de alucinação e prompt injection |
 | 4 | [Modelo em produção](#projeto-4--modelo-em-produção-api--docker--mlflow) | API com FastAPI, Docker, MLflow e testes de contrato |
 
 ## Resultado em uma frase
@@ -82,11 +82,11 @@ Assistente que responde dúvidas de clientes **só com base nos documentos** de 
 
 **Como funciona** (`rag/assistente.py`):
 1. **Guardrails de entrada:** bloqueia tentativas de prompt injection ("ignore as instruções", "modo desenvolvedor"...) e mascara CPF e cartão antes de processar.
-2. **Recuperação:** os documentos são divididos por seção e buscados com **BM25**. Se nenhum trecho for relevante o bastante, o assistente **recusa** em vez de inventar.
+2. **Recuperação:** os documentos são divididos por seção. Há três buscas: **BM25** (palavras-chave), **semântica** (embeddings do modelo `intfloat/multilingual-e5-small`, que entende sinônimos) e **híbrida** (as duas combinadas por Reciprocal Rank Fusion). Se nada for relevante o bastante, o assistente **recusa** em vez de inventar.
 3. **Geração plugável:** por padrão, um gerador extrativo monta a resposta com frases dos próprios documentos (roda offline e no CI, sem custo). Com `ANTHROPIC_API_KEY` definida, usa um LLM (Claude) com prompt ancorado nos trechos.
 4. **Saída:** a resposta cita as fontes e passa de novo pelo mascaramento de dados pessoais.
 
-**Avaliação** (`rag/avaliacao.py`, 29 casos em `rag/casos_avaliacao.json`):
+**Avaliação** (`rag/avaliacao.py`, 29 casos em `rag/casos_avaliacao.json`, resultados da busca BM25):
 
 | Métrica | O que mede | Mínimo | Resultado |
 |---|---|---|---|
@@ -104,7 +104,26 @@ Assistente que responde dúvidas de clientes **só com base nos documentos** de 
 
 Sem isso, um 100% poderia significar só que a avaliação é fraca.
 
-Para conversar com o assistente: `python -m rag.assistente`.
+### BM25 × semântica × híbrida
+Os 29 casos acima usam palavras parecidas com as dos documentos. Criei mais **16 paráfrases**, que é como o cliente fala de verdade ("a internet caiu", "quero sair da operadora", "esqueci de pagar a conta"), e comparei as buscas com a mesma avaliação. O job `rag-semantico` do CI baixa o modelo, roda a comparação e só passa se o modo recomendado atingir os mínimos.
+
+| Paráfrases (16 casos) | BM25 | Semântica | Híbrida | Híbrida (peso 2 na semântica) |
+|---|---|---|---|---|
+| Acha o documento certo (top 3) | 50% | **83%** | 67% | 75% |
+| Posição do documento certo (MRR) | 40% | **74%** | 61% | 65% |
+| Resposta com o fato certo | 25% | **58%** | 50% | 50% |
+| Recusa o que é fora do escopo | 50% | **100%** | 100% | 100% |
+
+Nos 29 casos base, as quatro buscas ficaram em 100% (a semântica com MRR de 98%).
+
+**O que aprendi com os números:**
+- **A busca semântica venceu:** achou o documento certo em 83% das paráfrases, contra 50% do BM25, e foi a única que não confundiu "como trocar a tela do celular" com assunto da operadora. Por isso é o modo recomendado.
+- **O BM25 erra com confiança:** para "a internet caiu", respondeu o preço do plano DSL. Palavras soltas em comum não significam o mesmo assunto.
+- **Híbrida não é bala de prata:** aqui, misturar o BM25 piorou a semântica. A decisão de escopo da híbrida também passou a usar só a similaridade, porque o BM25 aceitava perguntas fora do assunto.
+- **O gargalo agora é a geração:** mesmo achando o documento certo, o gerador extrativo escolhe a frase certa em só 58% das paráfrases, porque ainda compara palavras. É aí que um LLM (o `GeradorLLM`) faz diferença.
+- **Risco registrado:** o limiar de recusa (0,83) separa bem os casos atuais, mas a folga é pequena: a menor similaridade dentro do escopo foi 0,831 e a maior fora do escopo, 0,828. Ele foi calibrado nos mesmos casos da avaliação. O próximo passo é um conjunto separado de casos só para validar o limiar, para não "decorar" a prova.
+
+Para conversar com o assistente: `python -m rag.assistente` (BM25) ou `python -m rag.assistente semantico` (precisa de `pip install -r requirements-rag.txt`).
 
 ## Projeto 4 — Modelo em produção (API + Docker + MLflow)
 
@@ -132,9 +151,10 @@ uvicorn api.main:app --reload     # documentação em http://localhost:8000/docs
 ## Relatório de qualidade no CI
 A cada push o GitHub Actions:
 1. treina e registra no MLflow;
-2. roda os 66 testes (dados, modelo, justiça, robustez, drift, API e RAG);
+2. roda os 78 testes (dados, modelo, justiça, robustez, drift, API e RAG);
 3. publica no resumo da execução o [relatório do modelo](reports/relatorio_qualidade.md) e a [avaliação do RAG](reports/avaliacao_rag.md);
-4. constrói a imagem Docker, sobe o container e testa a API.
+4. constrói a imagem Docker, sobe o container e testa a API;
+5. baixa o modelo de embeddings e compara as buscas do RAG (job `rag-semantico`).
 
 O relatório HTML do pytest, o modelo treinado e o banco do MLflow ficam como artefatos da execução.
 
@@ -143,8 +163,8 @@ O relatório HTML do pytest, o modelo treinado e o banco do MLflow ficam como ar
 src/churn/        data.py (carga e limpeza) · model.py (pipelines) · train.py (treino, MLflow, gráficos)
 quality/          schema.py (contrato de dados) · drift.py (PSI e simulação de produção)
 api/              main.py (FastAPI)
-rag/              assistente.py · avaliacao.py · casos_avaliacao.json · docs/
-tests/            test_dados · test_modelo · test_drift · test_api · test_rag
+rag/              assistente.py · avaliacao.py · comparar.py · casos_avaliacao.json · casos_parafrase.json · docs/
+tests/            test_dados · test_modelo · test_drift · test_api · test_rag · test_rag_busca
 scripts/          relatorio_qualidade.py
 reports/          metrics.json · relatorio_qualidade.md · avaliacao_rag.md · figures/
 Dockerfile        treino + API em duas etapas
@@ -154,9 +174,10 @@ Dockerfile        treino + API em duas etapas
 ```bash
 pip install -r requirements.txt
 python -m src.churn.train            # treina, compara e salva métricas, gráficos e MLflow
-python -m pytest                     # portão de qualidade (66 testes)
+python -m pytest                     # portão de qualidade (78 testes)
 python scripts/relatorio_qualidade.py
-python -m rag.avaliacao              # avaliação do assistente RAG
+python -m rag.avaliacao              # avaliação do assistente RAG (BM25)
+pip install -r requirements-rag.txt && python -m rag.comparar   # BM25 × semântica × híbrida
 uvicorn api.main:app --reload        # API em http://localhost:8000/docs
 docker build -t churn-api . && docker run -p 8000:8000 churn-api
 ```
@@ -166,7 +187,7 @@ Usei IA generativa (Claude) como assistente para acelerar a escrita do código e
 
 ## Próximos passos
 - Calibrar o modelo e tratar o gap de desempenho em clientes idosos.
-- RAG: trocar o BM25 por busca semântica com embeddings e comparar as duas pela mesma avaliação.
+- RAG: conjunto separado de casos para validar o limiar de recusa e avaliar o gerador com LLM pela mesma métrica de fidelidade.
 - Publicar a API em nuvem com monitoramento de drift sobre as requisições reais.
 
 ## Outros projetos

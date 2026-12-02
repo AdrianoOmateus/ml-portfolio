@@ -88,3 +88,34 @@ jobs:
       - name: Logs do container
         if: always()
         run: docker logs api
+
+  rag-semantico:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências (PyTorch só para CPU)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt -r requirements-rag.txt
+
+      - name: Cache do modelo de embeddings
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-multilingual-e5-small
+
+      - name: Comparar BM25 × semântica × híbrida
+        run: python -m rag.comparar
+
+      - name: Guardar a comparação
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comparacao-rag
+          path: reports/comparacao_rag.*

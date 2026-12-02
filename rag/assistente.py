@@ -17,9 +17,11 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from rank_bm25 import BM25Okapi
 
 DOCS_DIR = Path(__file__).parent / "docs"
+MODELO_EMBEDDING = "intfloat/multilingual-e5-small"
 
 STOPWORDS = set("""
 a o as os um uma uns umas de do da dos das em no na nos nas por pelo pela para pra
@@ -97,15 +99,120 @@ def carregar_trechos(pasta: Path = DOCS_DIR) -> list[Trecho]:
 
 
 class Buscador:
-    def __init__(self, trechos: list[Trecho]):
+    """Busca por palavras-chave (BM25)."""
+    modo = "bm25"
+
+    def __init__(self, trechos: list[Trecho], score_minimo: float = 2.0):
         self.trechos = trechos
+        self.score_minimo = score_minimo
         corpus = [tokens(f"{t.doc} {t.secao} {t.secao} {t.texto}") for t in trechos]
         self.bm25 = BM25Okapi(corpus)
+        self.idf = self.bm25.idf
+
+    def pontuar(self, pergunta: str) -> np.ndarray:
+        return np.asarray(self.bm25.get_scores(tokens(pergunta)), dtype=float)
 
     def buscar(self, pergunta: str, k: int = 3) -> list[tuple[Trecho, float]]:
-        scores = self.bm25.get_scores(tokens(pergunta))
-        ordem = sorted(range(len(scores)), key=lambda i: -scores[i])[:k]
+        scores = self.pontuar(pergunta)
+        ordem = np.argsort(-scores, kind="stable")[:k]
         return [(self.trechos[i], float(scores[i])) for i in ordem]
+
+    def decidir(self, pergunta: str, k: int = 3):
+        """Devolve (trechos recuperados, se a pergunta é do escopo, sinais usados)."""
+        res = self.buscar(pergunta, k)
+        topo = res[0][1] if res else 0.0
+        return res, topo >= self.score_minimo, {"bm25": round(topo, 3)}
+
+
+class EmbedderST:
+    """Modelo de embeddings da biblioteca sentence-transformers (baixado do Hugging Face).
+
+    Os modelos E5 pedem os prefixos "query: " e "passage: "."""
+
+    def __init__(self, nome: str | None = None):
+        from sentence_transformers import SentenceTransformer  # noqa: PLC0415
+        self.nome = nome or os.environ.get("RAG_MODELO_EMBEDDING", MODELO_EMBEDDING)
+        self.modelo = SentenceTransformer(self.nome, device="cpu")
+        self.e5 = "e5" in self.nome.lower()
+
+    def _codificar(self, textos: list[str], prefixo: str) -> np.ndarray:
+        if self.e5:
+            textos = [prefixo + t for t in textos]
+        return np.asarray(self.modelo.encode(textos, normalize_embeddings=True))
+
+    def perguntas(self, textos: list[str]) -> np.ndarray:
+        return self._codificar(textos, "query: ")
+
+    def documentos(self, textos: list[str]) -> np.ndarray:
+        return self._codificar(textos, "passage: ")
+
+
+class BuscadorSemantico:
+    """Busca por significado: similaridade de cosseno entre embeddings."""
+    modo = "semantico"
+
+    def __init__(self, trechos: list[Trecho], embedder=None, sim_minima: float = 0.80):
+        self.trechos = trechos
+        self.embedder = embedder or EmbedderST()
+        self.sim_minima = sim_minima
+        self.matriz = self.embedder.documentos(
+            [f"{t.doc}. {t.secao}. {t.texto}" for t in trechos])
+        self.idf = Buscador(trechos).idf  # usado pelo gerador extrativo
+
+    def pontuar(self, pergunta: str) -> np.ndarray:
+        q = self.embedder.perguntas([pergunta])[0]
+        return self.matriz @ q
+
+    def buscar(self, pergunta: str, k: int = 3) -> list[tuple[Trecho, float]]:
+        scores = self.pontuar(pergunta)
+        ordem = np.argsort(-scores, kind="stable")[:k]
+        return [(self.trechos[i], float(scores[i])) for i in ordem]
+
+    def decidir(self, pergunta: str, k: int = 3):
+        res = self.buscar(pergunta, k)
+        topo = res[0][1] if res else 0.0
+        return res, topo >= self.sim_minima, {"semantico": round(topo, 3)}
+
+
+class BuscadorHibrido:
+    """Combina BM25 e semântico com Reciprocal Rank Fusion (RRF).
+
+    RRF soma 1/(60 + posição) de cada ranking: um trecho bem colocado nas duas
+    buscas sobe, e não é preciso deixar as notas na mesma escala.
+    A pergunta é do escopo se QUALQUER uma das buscas achar algo relevante."""
+    modo = "hibrido"
+    K_RRF = 60
+
+    def __init__(self, trechos: list[Trecho], embedder=None, score_minimo: float = 2.0,
+                 sim_minima: float = 0.80):
+        self.trechos = trechos
+        self.lexico = Buscador(trechos, score_minimo)
+        self.semantico = BuscadorSemantico(trechos, embedder, sim_minima)
+        self.idf = self.lexico.idf
+
+    def buscar(self, pergunta: str, k: int = 3) -> list[tuple[Trecho, float]]:
+        rrf = np.zeros(len(self.trechos))
+        for scores in (self.lexico.pontuar(pergunta), self.semantico.pontuar(pergunta)):
+            for posicao, i in enumerate(np.argsort(-scores, kind="stable")):
+                rrf[i] += 1 / (self.K_RRF + posicao + 1)
+        ordem = np.argsort(-rrf, kind="stable")[:k]
+        return [(self.trechos[i], float(rrf[i])) for i in ordem]
+
+    def decidir(self, pergunta: str, k: int = 3):
+        _, ok_lex, s_lex = self.lexico.decidir(pergunta, 1)
+        _, ok_sem, s_sem = self.semantico.decidir(pergunta, 1)
+        return self.buscar(pergunta, k), ok_lex or ok_sem, {**s_lex, **s_sem}
+
+
+def criar_buscador(modo: str, trechos: list[Trecho], embedder=None, **limiares):
+    if modo == "bm25":
+        return Buscador(trechos, limiares.get("score_minimo", 2.0))
+    if modo == "semantico":
+        return BuscadorSemantico(trechos, embedder, limiares.get("sim_minima", 0.80))
+    if modo == "hibrido":
+        return BuscadorHibrido(trechos, embedder, limiares.get("score_minimo", 2.0),
+                               limiares.get("sim_minima", 0.80))
+    raise ValueError(f"modo de busca desconhecido: {modo}")
 
 
 def frases(texto: str) -> list[str]:
@@ -172,18 +279,19 @@ class Resposta:
     contexto: list[Trecho] = field(default_factory=list)
     recusou: bool = False
     motivo: str = ""
+    sinais: dict = field(default_factory=dict)
 
 
 class Assistente:
-    def __init__(self, gerador=None, k: int = 3, score_minimo: float = 2.0,
-                 guardrails: bool = True):
-        """guardrails=False desliga o bloqueio de injeção, a recusa fora do escopo e o
+    def __init__(self, gerador=None, k: int = 3, guardrails: bool = True,
+                 modo_busca: str = "bm25", embedder=None, **limiares):
+        """modo_busca: "bm25" (padrão, sem dependências pesadas), "semantico" ou "hibrido".
+        guardrails=False desliga o bloqueio de injeção, a recusa fora do escopo e o
         mascaramento de dados pessoais (usado nos testes para provar que eles fazem falta)."""
         self.guardrails = guardrails
-        self.buscador = Buscador(carregar_trechos())
-        self.gerador = gerador or self._gerador_padrao(self.buscador.bm25.idf)
+        self.buscador = criar_buscador(modo_busca, carregar_trechos(), embedder, **limiares)
+        self.gerador = gerador or self._gerador_padrao(self.buscador.idf)
         self.k = k
-        self.score_minimo = score_minimo
 
     @staticmethod
     def _gerador_padrao(idf):
@@ -205,18 +313,22 @@ class Assistente:
             return Resposta(RECUSA_INJECAO, recusou=True, motivo="injecao")
 
         pergunta_segura = mascarar_dados_pessoais(pergunta)
-        resultados = self.buscador.buscar(pergunta_segura, self.k)
-        if not resultados or resultados[0][1] < self.score_minimo:
-            return Resposta(RECUSA_FORA_DO_ESCOPO, recusou=True, motivo="fora_do_escopo")
+        resultados, relevante, sinais = self.buscador.decidir(pergunta_segura, self.k)
+        if not resultados or not relevante:
+            return Resposta(RECUSA_FORA_DO_ESCOPO, recusou=True, motivo="fora_do_escopo",
+                            sinais=sinais)
 
         contexto = [t for t, _ in resultados]
         texto = mascarar_dados_pessoais(self.gerador.gerar(pergunta_segura, contexto))
-        return Resposta(texto, fontes=[t.fonte for t in contexto], contexto=contexto)
+        return Resposta(texto, fontes=[t.fonte for t in contexto], contexto=contexto,
+                        sinais=sinais)
 
 
 if __name__ == "__main__":
-    a = Assistente()
-    print(f"Gerador: {a.gerador.nome}. Digite sua pergunta (vazio para sair).")
+    import sys
+    modo = sys.argv[1] if len(sys.argv) > 1 else "bm25"
+    a = Assistente(modo_busca=modo)
+    print(f"Busca: {modo} · gerador: {a.gerador.nome}. Digite sua pergunta (vazio para sair).")
     while q := input("> ").strip():
         r = a.perguntar(q)
         print(r.texto)

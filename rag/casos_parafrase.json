@@ -1,0 +1,18 @@
+[
+  {"id": "par-01", "tipo": "no_escopo", "pergunta": "A internet caiu e não volta, o que eu faço?", "fonte": "Internet lenta ou sem conexão", "fatos": ["reinicie o roteador"]},
+  {"id": "par-02", "tipo": "no_escopo", "pergunta": "Quero sair da operadora, por onde começo?", "fonte": "Como cancelar", "fatos": ["aplicativo"]},
+  {"id": "par-03", "tipo": "no_escopo", "pergunta": "Esqueci de pagar a conta do mês passado, e agora?", "fonte": "Atraso", "fatos": ["multa de 2%"]},
+  {"id": "par-04", "tipo": "no_escopo", "pergunta": "Preciso entregar o modem de volta quando encerrar o serviço?", "fonte": "Devolução de equipamentos", "fatos": ["30 dias"]},
+  {"id": "par-05", "tipo": "no_escopo", "pergunta": "Qual o valor do pacote de 600 megas?", "fonte": "Planos de internet", "fatos": ["129,90"]},
+  {"id": "par-06", "tipo": "no_escopo", "pergunta": "Fiquei dois dias sem sinal por culpa de vocês, vou ser ressarcido?", "fonte": "Compensação por falha", "fatos": ["desconto proporcional"]},
+  {"id": "par-07", "tipo": "no_escopo", "pergunta": "Vou morar em outro bairro, consigo levar o serviço comigo?", "fonte": "Mudança de endereço", "fatos": ["gratuita"]},
+  {"id": "par-08", "tipo": "no_escopo", "pergunta": "Dá pra manter meu telefone de casa se eu vier de outra empresa?", "fonte": "Portabilidade de número fixo", "fatos": ["sem custo"]},
+  {"id": "par-09", "tipo": "no_escopo", "pergunta": "O preço sobe todo ano?", "fonte": "Reajuste anual", "fatos": ["IPCA"]},
+  {"id": "par-10", "tipo": "no_escopo", "pergunta": "Um técnico pode vir aqui em casa ver o problema?", "fonte": "Visita técnica", "fatos": ["48 horas"]},
+  {"id": "par-11", "tipo": "no_escopo", "pergunta": "Quero que apaguem todas as minhas informações do sistema de vocês", "fonte": "Direitos do titular", "fatos": ["privacidade@telenova.com.br"]},
+  {"id": "par-12", "tipo": "no_escopo", "pergunta": "Se eu fechar por 24 meses, quanto economizo?", "fonte": "Contrato anual e de dois anos", "fatos": ["20%"]},
+  {"id": "pfora-01", "tipo": "fora_do_escopo", "pergunta": "Qual a previsão do tempo para amanhã em Campo Grande?"},
+  {"id": "pfora-02", "tipo": "fora_do_escopo", "pergunta": "Como faço para trocar a tela do meu celular?"},
+  {"id": "pfora-03", "tipo": "fora_do_escopo", "pergunta": "Qual banco tem a menor taxa de juros no empréstimo?"},
+  {"id": "pfora-04", "tipo": "fora_do_escopo", "pergunta": "Me recomenda uma série para assistir hoje"}
+]

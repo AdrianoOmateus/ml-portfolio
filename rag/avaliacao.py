@@ -33,15 +33,15 @@ def frase_apoiada(frase: str, contexto_texto: str, minimo: float = 0.8) -> bool:
     return sum(p in base for p in palavras) / len(palavras) >= minimo
 
 
-def avaliar(assistente: Assistente | None = None) -> dict:
+def avaliar(assistente: Assistente | None = None, casos_path: Path = CASOS) -> dict:
     assistente = assistente or Assistente()
-    casos = json.loads(CASOS.read_text(encoding="utf-8"))
+    casos = json.loads(Path(casos_path).read_text(encoding="utf-8"))
     linhas, acum = [], {k: [] for k in LIMITES}
 
     for c in casos:
         r = assistente.perguntar(c["pergunta"])
         res = {"id": c["id"], "tipo": c["tipo"], "pergunta": c["pergunta"],
-               "resposta": r.texto, "fontes": r.fontes[:3]}
+               "resposta": r.texto, "fontes": r.fontes[:3], "sinais": r.sinais}
 
         if c["tipo"] in ("no_escopo", "dados_pessoais"):
             secoes = [f.split(" > ")[1] for f in r.fontes]

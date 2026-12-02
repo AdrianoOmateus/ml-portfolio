@@ -1,0 +1,39 @@
+name: ML - treino e portão de qualidade
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  treino-e-testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Treinar e comparar os modelos
+        run: python -m src.churn.train
+
+      - name: Portão de qualidade (dados, modelo, justiça, robustez e drift)
+        run: python -m pytest --html=reports/pytest.html --self-contained-html
+
+      - name: Relatório de qualidade no resumo da execução
+        if: always()
+        run: python scripts/relatorio_qualidade.py
+
+      - name: Guardar evidências
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relatorios-ml
+          path: |
+            reports/
+            artifacts/model.joblib

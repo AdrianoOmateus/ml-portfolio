@@ -2,7 +2,9 @@
 
 Uso: python -m src.churn.train
 """
+import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
@@ -38,6 +40,30 @@ def lift_top(y_true, proba, frac=0.2) -> float:
     order = np.argsort(-proba)
     top = order[: int(len(order) * frac)]
     return float(np.asarray(y_true)[top].sum() / np.asarray(y_true).sum())
+
+
+def registrar_mlflow(metricas: dict, pipe, X_train) -> None:
+    """Registra o experimento no MLflow (mlflow.db + mlartifacts/), se estiver instalado.
+    Para ver: mlflow ui --backend-store-uri sqlite:///mlflow.db"""
+    try:
+        import mlflow
+        import mlflow.sklearn
+    except ImportError:
+        return
+    mlflow.set_tracking_uri(f"sqlite:///{ROOT / 'mlflow.db'}")
+    if mlflow.get_experiment_by_name("churn") is None:
+        mlflow.create_experiment("churn", artifact_location=(ROOT / "mlartifacts").as_uri())
+    mlflow.set_experiment("churn")
+    with mlflow.start_run(run_name=metricas["modelo_escolhido"]):
+        mlflow.log_params({"modelo": metricas["modelo_escolhido"],
+                           "limiar": metricas["limiar"], "seed": SEED,
+                           "n_treino": metricas["n_treino"]})
+        mlflow.log_metrics({f"teste_{k}": v for k, v in metricas["teste"].items()})
+        for nome, v in metricas["comparacao_cv"].items():
+            mlflow.log_metric(f"cv_auc_{nome}", v["auc_cv_media"])
+        mlflow.log_artifacts(str(FIGURES), artifact_path="figuras")
+        mlflow.sklearn.log_model(pipe, name="modelo", serialization_format="cloudpickle",
+                                 input_example=X_train.head(3).astype({"tenure": float}))
 
 
 def main() -> dict:
@@ -85,6 +111,12 @@ def main() -> dict:
     }
 
     joblib.dump({"pipeline": pipe, "limiar": limiar}, ARTIFACTS / "model.joblib")
+    versao = hashlib.sha256((ARTIFACTS / "model.joblib").read_bytes()).hexdigest()[:12]
+    info = {"versao": versao, "modelo": melhor, "limiar": limiar,
+            "treinado_em": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "auc_teste": metricas["teste"]["auc"]}
+    (ARTIFACTS / "model_info.json").write_text(json.dumps(info, indent=2))
+    registrar_mlflow(metricas, pipe, X_train)
     train_df.to_csv(ARTIFACTS / "train.csv", index=False)
     test_df.to_csv(ARTIFACTS / "test.csv", index=False)
     (REPORTS / "metrics.json").write_text(json.dumps(metricas, indent=2, ensure_ascii=False))

@@ -3,3 +3,6 @@ __pycache__/
 .pytest_cache/
 reports/pytest.html
 reports/assets/
+mlruns/
+mlartifacts/
+mlflow.db

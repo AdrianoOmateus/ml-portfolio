@@ -25,8 +25,12 @@ jobs:
       - name: Treinar, comparar os modelos e registrar no MLflow
         run: python -m src.churn.train
 
-      - name: Portão de qualidade (dados, modelo, justiça, robustez, drift e API)
+      - name: Portão de qualidade (dados, modelo, justiça, robustez, drift, API e RAG)
         run: python -m pytest --html=reports/pytest.html --self-contained-html
+
+      - name: Avaliação do assistente RAG
+        if: always()
+        run: python -m rag.avaliacao
 
       - name: Relatório de qualidade no resumo da execução
         if: always()

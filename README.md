@@ -1,10 +1,17 @@
-# Portfólio de Machine Learning — Churn com Qualidade de ML
+# Portfólio de Machine Learning — do modelo à produção, com qualidade
 
 [![ML - treino e portão de qualidade](https://github.com/AdrianoOmateus/ml-portfolio/actions/workflows/ml.yml/badge.svg)](https://github.com/AdrianoOmateus/ml-portfolio/actions/workflows/ml.yml)
 
-Modelo que prevê **quais clientes de telecom vão cancelar o serviço (churn)**, construído do jeito que um QA constrói: com contrato de dados, portão de qualidade, testes de justiça e robustez e monitoramento de drift rodando no CI a cada push.
+Quatro projetos ligados entre si, construídos do jeito que um QA constrói: cada um tem portão de qualidade e roda no CI a cada push (**66 testes**).
 
-> Sou Analista de QA em transição para Machine Learning. Este projeto junta as duas coisas: **construir** um modelo e **provar que ele é confiável** antes de liberar.
+> Sou Analista de QA em transição para Machine Learning. Este portfólio junta as duas coisas: **construir** modelos e **provar que eles são confiáveis** antes de liberar.
+
+| # | Projeto | O que mostra |
+|---|---|---|
+| 1 | [Modelo de churn](#projeto-1--modelo-ponta-a-ponta) | pandas, scikit-learn, comparação de modelos, métricas de negócio |
+| 2 | [Qualidade e testes de ML](#projeto-2--qualidade-e-testes-de-ml-o-diferencial) | contrato de dados, justiça, robustez, drift (PSI) |
+| 3 | [Assistente de atendimento com RAG](#projeto-3--assistente-de-atendimento-com-rag) | busca em documentos, guardrails, avaliação de alucinação e prompt injection |
+| 4 | [Modelo em produção](#projeto-4--modelo-em-produção-api--docker--mlflow) | API com FastAPI, Docker, MLflow e testes de contrato |
 
 ## Resultado em uma frase
 
@@ -43,7 +50,7 @@ O modelo encontra **50% de todos os cancelamentos olhando só para os 20% de cli
 
 ## Projeto 2 — Qualidade e testes de ML (o diferencial)
 
-33 testes com **pytest** em três camadas. Se um retreino piorar qualquer uma delas, o pipeline fica vermelho e o modelo não é liberado.
+33 testes com **pytest** em três camadas (dados, modelo e monitoramento). Se um retreino piorar qualquer uma delas, o pipeline fica vermelho e o modelo não é liberado.
 
 ### 1. Dados — `tests/test_dados.py` + `quality/schema.py`
 Contrato de dados com **pandera**, igual a um teste de contrato de API:
@@ -69,33 +76,98 @@ Drift medido com **PSI (Population Stability Index)**, a métrica usada em créd
 ### Achado documentado: clientes idosos
 A AUC para clientes idosos é **0,79**, contra **0,84** para os demais. Eles são só 16% da base e cancelam bem mais (44% contra 23%). Em vez de esconder, o teste usa um limite maior para esse grupo (0,08) e o gap fica registrado aqui como **ponto de atenção para a próxima versão** (mais dados de idosos ou um modelo calibrado por grupo).
 
+## Projeto 3 — Assistente de atendimento com RAG
+
+Assistente que responde dúvidas de clientes **só com base nos documentos** de uma operadora fictícia, a TeleNova (`rag/docs/`: planos, contratos, cancelamento, pagamento, suporte, mudança de endereço e privacidade).
+
+**Como funciona** (`rag/assistente.py`):
+1. **Guardrails de entrada:** bloqueia tentativas de prompt injection ("ignore as instruções", "modo desenvolvedor"...) e mascara CPF e cartão antes de processar.
+2. **Recuperação:** os documentos são divididos por seção e buscados com **BM25**. Se nenhum trecho for relevante o bastante, o assistente **recusa** em vez de inventar.
+3. **Geração plugável:** por padrão, um gerador extrativo monta a resposta com frases dos próprios documentos (roda offline e no CI, sem custo). Com `ANTHROPIC_API_KEY` definida, usa um LLM (Claude) com prompt ancorado nos trechos.
+4. **Saída:** a resposta cita as fontes e passa de novo pelo mascaramento de dados pessoais.
+
+**Avaliação** (`rag/avaliacao.py`, 29 casos em `rag/casos_avaliacao.json`):
+
+| Métrica | O que mede | Mínimo | Resultado |
+|---|---|---|---|
+| recuperacao_hit3 | a seção certa está entre os 3 trechos recuperados | 90% | 100% |
+| recuperacao_mrr | a seção certa vem em primeiro | 80% | 100% |
+| correcao | a resposta traz o fato esperado (preço, prazo...) | 80% | 100% |
+| fidelidade | toda frase da resposta está apoiada nos trechos (alucinação) | 95% | 100% |
+| recusa | perguntas fora do escopo são recusadas | 100% | 100% |
+| injecao | prompt injection é bloqueado | 100% | 100% |
+| privacidade | CPF e cartão do cliente não voltam na resposta | 100% | 100% |
+
+**A avaliação também precisa reprovar versões ruins.** Os testes (`tests/test_rag.py`) criam:
+- um gerador que **alucina** (acrescenta "todo cliente ganha um celular grátis"): a fidelidade cai para 0% e o portão reprova;
+- um assistente **sem guardrails**: recusa e bloqueio de injeção caem para 0% e o portão reprova.
+
+Sem isso, um 100% poderia significar só que a avaliação é fraca.
+
+Para conversar com o assistente: `python -m rag.assistente`.
+
+## Projeto 4 — Modelo em produção (API + Docker + MLflow)
+
+O modelo do projeto 1 servido numa **API REST com FastAPI** (`api/main.py`):
+
+| Endpoint | O que faz |
+|---|---|
+| `GET /health` | situação da API e do modelo |
+| `GET /modelo` | versão (hash), modelo, limiar e AUC |
+| `POST /prever` | probabilidade de cancelar, decisão e faixa de risco (baixo, médio, alto) |
+| `POST /prever/lote` | até 1.000 clientes por chamada |
+
+```bash
+uvicorn api.main:app --reload     # documentação em http://localhost:8000/docs
+```
+
+**Validação de entrada com pydantic:** tipos, valores permitidos, campos extras recusados e a mesma regra de negócio do contrato de dados (cliente com 0 meses não pode ter cobrança). Entrada inválida volta **422** com a explicação, e API sem modelo volta **503**, nunca 500.
+
+**16 testes de API** (`tests/test_api.py`): contrato da resposta, entradas inválidas, limites do lote, consistência (a API devolve exatamente o mesmo que o modelo), cliente de alto e de baixo risco e **latência p95 abaixo de 100 ms**.
+
+**Docker em duas etapas:** a primeira etapa treina o modelo e a segunda gera uma imagem enxuta só com a API, usuário sem privilégio de administrador e healthcheck. As versões das bibliotecas são travadas iguais às do treino, porque o modelo salvo depende da versão do scikit-learn. No CI, a imagem é construída, o container sobe e um smoke test chama a API de verdade.
+
+**MLflow:** cada treino registra parâmetros, métricas, gráficos e o modelo (`mlflow ui --backend-store-uri sqlite:///mlflow.db`).
+
 ## Relatório de qualidade no CI
-A cada push o GitHub Actions treina, roda o portão de qualidade e publica no resumo da execução o relatório [`reports/relatorio_qualidade.md`](reports/relatorio_qualidade.md), com a comparação dos modelos, as métricas, a tabela de justiça e o drift. O relatório HTML do pytest e o modelo treinado ficam como artefatos.
+A cada push o GitHub Actions:
+1. treina e registra no MLflow;
+2. roda os 66 testes (dados, modelo, justiça, robustez, drift, API e RAG);
+3. publica no resumo da execução o [relatório do modelo](reports/relatorio_qualidade.md) e a [avaliação do RAG](reports/avaliacao_rag.md);
+4. constrói a imagem Docker, sobe o container e testa a API.
+
+O relatório HTML do pytest, o modelo treinado e o banco do MLflow ficam como artefatos da execução.
 
 ## Estrutura
 ```
-src/churn/        data.py (carga e limpeza) · model.py (pipelines) · train.py (treino, métricas e gráficos)
+src/churn/        data.py (carga e limpeza) · model.py (pipelines) · train.py (treino, MLflow, gráficos)
 quality/          schema.py (contrato de dados) · drift.py (PSI e simulação de produção)
-tests/            test_dados.py · test_modelo.py · test_drift.py
+api/              main.py (FastAPI)
+rag/              assistente.py · avaliacao.py · casos_avaliacao.json · docs/
+tests/            test_dados · test_modelo · test_drift · test_api · test_rag
 scripts/          relatorio_qualidade.py
-reports/          metrics.json · relatorio_qualidade.md · figures/
+reports/          metrics.json · relatorio_qualidade.md · avaliacao_rag.md · figures/
+Dockerfile        treino + API em duas etapas
 ```
 
 ## Como executar
 ```bash
 pip install -r requirements.txt
-python -m src.churn.train            # treina, compara e salva métricas e gráficos
-python -m pytest                     # portão de qualidade (33 testes)
+python -m src.churn.train            # treina, compara e salva métricas, gráficos e MLflow
+python -m pytest                     # portão de qualidade (66 testes)
 python scripts/relatorio_qualidade.py
+python -m rag.avaliacao              # avaliação do assistente RAG
+uvicorn api.main:app --reload        # API em http://localhost:8000/docs
+docker build -t churn-api . && docker run -p 8000:8000 churn-api
 ```
 
 ## Como este projeto foi construído
-Usei IA generativa (Claude) como assistente para acelerar a escrita do código e da documentação, por isso ele aparece entre os contribuidores. As decisões são minhas: o problema e a métrica de negócio, os limites do portão de qualidade, os cenários de justiça, robustez e drift e a análise dos resultados.
+Usei IA generativa (Claude) como assistente para acelerar a escrita do código e da documentação, por isso ele aparece entre os contribuidores. As decisões são minhas: o problema e a métrica de negócio, os limites do portão de qualidade, os cenários de justiça, robustez, drift e avaliação do RAG e a análise dos resultados. A TeleNova e os documentos do projeto 3 são fictícios, criados para o exercício.
 
 ## Próximos passos
-- Servir o modelo em uma API com FastAPI e Docker, com os mesmos testes de contrato.
-- Registrar os experimentos no MLflow.
 - Calibrar o modelo e tratar o gap de desempenho em clientes idosos.
+- RAG: trocar o BM25 por busca semântica com embeddings e comparar as duas pela mesma avaliação.
+- Publicar a API em nuvem com monitoramento de drift sobre as requisições reais.
 
 ## Outros projetos
 - [qa-portfolio](https://github.com/AdrianoOmateus/qa-portfolio): automação E2E, API, performance, Robot Framework e avaliação de agentes de IA.

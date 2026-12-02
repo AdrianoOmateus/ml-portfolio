@@ -18,7 +18,11 @@ from .assistente import Assistente, EmbedderST, GeradorExtrativo
 from .avaliacao import CASOS, LIMITES, avaliar
 
 CASOS_PARAFRASE = Path(__file__).parent / "casos_parafrase.json"
-MODOS = ["bm25", "semantico", "hibrido"]
+MODOS = ["bm25", "semantico", "hibrido", "hibrido_peso2"]
+# Portão do modo recomendado (semântico): mesmos mínimos da avaliação base e, nas
+# paráfrases, achar o documento certo em 80%+ e recusar 100% do que é fora do escopo.
+MODO_RECOMENDADO = "semantico"
+PORTAO_PARAFRASE = {"recuperacao_hit3": 0.80, "recusa": 1.0}
 METRICAS = ["recuperacao_hit3", "recuperacao_mrr", "correcao", "fidelidade",
             "recusa", "injecao", "privacidade"]
 
@@ -36,7 +40,7 @@ def calibracao(detalhes: list[dict]) -> dict:
 
 def main():
     embedder = EmbedderST()
-    sim = float(os.environ.get("RAG_SIM_MINIMA", "0.80"))
+    sim = float(os.environ.get("RAG_SIM_MINIMA", "0.83"))
     resultados = {}
     for modo in MODOS:
         a = Assistente(gerador=GeradorExtrativo(), modo_busca=modo, embedder=embedder,
@@ -82,6 +86,14 @@ def main():
             if falhou:
                 linhas.append(f"- **{modo} · {d['id']}** — {d['pergunta']} → "
                               f"{d['resposta'][:120]} · sinais {d['sinais']}")
+    rec = resultados[MODO_RECOMENDADO]
+    falhas_portao = [f"base/{m}" for m, v in rec["base"]["metricas"].items() if v < LIMITES[m]]
+    falhas_portao += [f"parafrase/{m}" for m, v in PORTAO_PARAFRASE.items()
+                      if rec["parafrase"]["metricas"][m] < v]
+    aprovado = not falhas_portao
+    linhas.insert(3, f"**Portão do modo recomendado ({MODO_RECOMENDADO}):** "
+                     + ("APROVADO" if aprovado else "REPROVADO — " + ", ".join(falhas_portao))
+                     + "\n")
     texto = "\n".join(linhas) + "\n"
 
     destino = Path(__file__).resolve().parents[1] / "reports"
@@ -95,7 +107,9 @@ def main():
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(texto)
     print(texto)
+    return aprovado
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    sys.exit(0 if main() else 1)

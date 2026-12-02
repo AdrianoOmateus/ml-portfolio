@@ -151,7 +151,7 @@ class BuscadorSemantico:
     """Busca por significado: similaridade de cosseno entre embeddings."""
     modo = "semantico"
 
-    def __init__(self, trechos: list[Trecho], embedder=None, sim_minima: float = 0.80):
+    def __init__(self, trechos: list[Trecho], embedder=None, sim_minima: float = 0.83):
         self.trechos = trechos
         self.embedder = embedder or EmbedderST()
         self.sim_minima = sim_minima
@@ -177,41 +177,47 @@ class BuscadorSemantico:
 class BuscadorHibrido:
     """Combina BM25 e semântico com Reciprocal Rank Fusion (RRF).
 
-    RRF soma 1/(60 + posição) de cada ranking: um trecho bem colocado nas duas
+    RRF soma peso/(60 + posição) de cada ranking: um trecho bem colocado nas duas
     buscas sobe, e não é preciso deixar as notas na mesma escala.
-    A pergunta é do escopo se QUALQUER uma das buscas achar algo relevante."""
+
+    A decisão de escopo usa só a similaridade semântica: na avaliação, o BM25 deu
+    nota alta para "como trocar a tela do celular" (palavras soltas em comum),
+    enquanto a similaridade separou o que é e o que não é assunto da TeleNova."""
     modo = "hibrido"
     K_RRF = 60
 
     def __init__(self, trechos: list[Trecho], embedder=None, score_minimo: float = 2.0,
-                 sim_minima: float = 0.80):
+                 sim_minima: float = 0.83, peso_semantico: float = 1.0):
         self.trechos = trechos
         self.lexico = Buscador(trechos, score_minimo)
         self.semantico = BuscadorSemantico(trechos, embedder, sim_minima)
+        self.peso_semantico = peso_semantico
         self.idf = self.lexico.idf
 
     def buscar(self, pergunta: str, k: int = 3) -> list[tuple[Trecho, float]]:
         rrf = np.zeros(len(self.trechos))
-        for scores in (self.lexico.pontuar(pergunta), self.semantico.pontuar(pergunta)):
+        for scores, peso in ((self.lexico.pontuar(pergunta), 1.0),
+                             (self.semantico.pontuar(pergunta), self.peso_semantico)):
             for posicao, i in enumerate(np.argsort(-scores, kind="stable")):
-                rrf[i] += 1 / (self.K_RRF + posicao + 1)
+                rrf[i] += peso / (self.K_RRF + posicao + 1)
         ordem = np.argsort(-rrf, kind="stable")[:k]
         return [(self.trechos[i], float(rrf[i])) for i in ordem]
 
     def decidir(self, pergunta: str, k: int = 3):
-        _, ok_lex, s_lex = self.lexico.decidir(pergunta, 1)
+        _, _, s_lex = self.lexico.decidir(pergunta, 1)
         _, ok_sem, s_sem = self.semantico.decidir(pergunta, 1)
-        return self.buscar(pergunta, k), ok_lex or ok_sem, {**s_lex, **s_sem}
+        return self.buscar(pergunta, k), ok_sem, {**s_lex, **s_sem}
 
 
 def criar_buscador(modo: str, trechos: list[Trecho], embedder=None, **limiares):
     if modo == "bm25":
         return Buscador(trechos, limiares.get("score_minimo", 2.0))
     if modo == "semantico":
-        return BuscadorSemantico(trechos, embedder, limiares.get("sim_minima", 0.80))
-    if modo == "hibrido":
+        return BuscadorSemantico(trechos, embedder, limiares.get("sim_minima", 0.83))
+    if modo in ("hibrido", "hibrido_peso2"):
         return BuscadorHibrido(trechos, embedder, limiares.get("score_minimo", 2.0),
-                               limiares.get("sim_minima", 0.80))
+                               limiares.get("sim_minima", 0.83),
+                               peso_semantico=2.0 if modo == "hibrido_peso2" else 1.0)
     raise ValueError(f"modo de busca desconhecido: {modo}")
 
 

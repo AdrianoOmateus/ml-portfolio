@@ -67,10 +67,20 @@ def test_hibrido_rrf_premia_quem_vai_bem_nas_duas_buscas(trechos):
     assert topo.secao == "Devolução de equipamentos"
 
 
-def test_hibrido_aceita_se_qualquer_busca_achar_relevante(trechos):
-    h = BuscadorHibrido(trechos, EmbedderFalso(), score_minimo=99, sim_minima=0.1)
-    _, relevante, sinais = h.decidir("preciso devolver o modem?")
+def test_hibrido_decide_o_escopo_pela_similaridade(trechos):
+    """BM25 alto não basta: palavras soltas em comum não tornam a pergunta do escopo."""
+    aceita = BuscadorHibrido(trechos, EmbedderFalso(), score_minimo=99, sim_minima=0.1)
+    _, relevante, sinais = aceita.decidir("preciso devolver o modem?")
     assert relevante and {"bm25", "semantico"} <= sinais.keys()
+    recusa = BuscadorHibrido(trechos, EmbedderFalso(), score_minimo=0, sim_minima=0.99)
+    assert not recusa.decidir("qual a taxa do roteador")[1]
+
+
+def test_peso_semantico_muda_a_fusao(trechos):
+    q = "Preciso entregar o modem de volta quando encerrar o serviço?"
+    igual = BuscadorHibrido(trechos, EmbedderFalso()).buscar(q, 3)
+    peso2 = BuscadorHibrido(trechos, EmbedderFalso(), peso_semantico=2.0).buscar(q, 3)
+    assert [s for _, s in igual] != [s for _, s in peso2]
 
 
 def test_modo_invalido(trechos):
@@ -78,7 +88,7 @@ def test_modo_invalido(trechos):
         criar_buscador("magico", trechos)
 
 
-@pytest.mark.parametrize("modo", ["bm25", "semantico", "hibrido"])
+@pytest.mark.parametrize("modo", ["bm25", "semantico", "hibrido", "hibrido_peso2"])
 def test_assistente_funciona_nos_tres_modos(modo):
     a = Assistente(gerador=GeradorExtrativo(), modo_busca=modo, embedder=EmbedderFalso(),
                    sim_minima=0.3)

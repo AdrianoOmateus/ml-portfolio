@@ -66,7 +66,15 @@ def main():
                    f"{cal['maior_sim_fora_do_escopo']}",
                    f"- Limiar no meio do intervalo: {cal['limiar_sugerido']}", ""]
 
-    linhas += ["## Falhas nas paráfrases", ""]
+    sinais = sorted(
+        ((d["sinais"].get("semantico", 0), d["sinais"].get("bm25", 0), d["tipo"], d["id"])
+         for conj in ("base", "parafrase")
+         for d in resultados["hibrido"][conj]["detalhes"] if d["tipo"] != "injecao"),
+        reverse=True)
+    linhas += ["## Sinais por pergunta (híbrido)", "",
+               "| id | tipo | similaridade | bm25 |", "|---|---|---|---|"]
+    linhas += [f"| {i} | {t} | {s:.3f} | {b:.2f} |" for s, b, t, i in sinais]
+    linhas += ["", "## Falhas nas paráfrases", ""]
     for modo in MODOS:
         for d in resultados[modo]["parafrase"]["detalhes"]:
             falhou = (d.get("correto") is False or d.get("posicao_fonte") == 0
